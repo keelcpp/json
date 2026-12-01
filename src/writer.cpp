@@ -157,7 +157,12 @@ void Writer::double_value(f64 v) {
     if (m_options.float_precision >= 0) {
         m_out->append(format_f64_fixed_to(v, m_options.float_precision, MutStringRef(buf, sizeof(buf))));
     } else {
-        m_out->append(format_f64_to(v, MutStringRef(buf, sizeof(buf))));
+        const StringRef formatted = format_f64_to(v, MutStringRef(buf, sizeof(buf)));
+        m_out->append(formatted);
+        if (m_options.preserve_float_type && !formatted.contains('.') && !formatted.contains('e') &&
+            !formatted.contains('E')) {
+            m_out->append(".0");
+        }
     }
 }
 
@@ -171,7 +176,12 @@ void Writer::float_value(f32 v) {
     if (m_options.float_precision >= 0) {
         m_out->append(format_f64_fixed_to(as<f64>(v), m_options.float_precision, MutStringRef(buf, sizeof(buf))));
     } else {
-        m_out->append(format_f32_to(v, MutStringRef(buf, sizeof(buf))));
+        const StringRef formatted = format_f32_to(v, MutStringRef(buf, sizeof(buf)));
+        m_out->append(formatted);
+        if (m_options.preserve_float_type && !formatted.contains('.') && !formatted.contains('e') &&
+            !formatted.contains('E')) {
+            m_out->append(".0");
+        }
     }
 }
 

@@ -18,8 +18,21 @@ namespace detail {
 
 struct MemberNode;
 
+inline constexpr u8 kNodeFlagIndexedObject = 1u << 0u;
+inline constexpr u32 kEmptyHashBucket = 0xFFFFFFFFu;
+
+struct IndexedObject {
+    const MemberNode* members = nullptr;
+    const u32* buckets = nullptr;
+    usize bucket_mask = 0u;
+    usize unique_count = 0u;
+};
+
 struct Node {
     Kind kind = Kind::Null;
+    u8 flags = 0u;
+    u16 reserved = 0u;
+    u32 offset = 0u; // Byte offset in source JSON input (clamped to u32::kMax)
     usize count = 0u;
     union Payload {
         bool b;
@@ -29,10 +42,13 @@ struct Node {
         const char* str;
         const Node* elems;
         const MemberNode* members;
+        const IndexedObject* indexed_obj;
 
         constexpr Payload() noexcept : u(0u) {}
     } payload{};
 };
+
+static_assert(sizeof(Node) <= 24u, "detail::Node must stay compact (<= 24 bytes)");
 
 struct MemberNode {
     StringRef key{};
@@ -51,6 +67,7 @@ public:
     [[nodiscard]] explicit constexpr operator bool() const noexcept { return m_node != nullptr; }
 
     [[nodiscard]] constexpr Kind kind() const noexcept { return m_node ? m_node->kind : Kind::Absent; }
+    [[nodiscard]] constexpr usize source_offset() const noexcept { return m_node ? as<usize>(m_node->offset) : 0u; }
 
     [[nodiscard]] constexpr bool is_null() const noexcept { return kind() == Kind::Null; }
     [[nodiscard]] constexpr bool is_bool() const noexcept { return kind() == Kind::Bool; }
@@ -167,6 +184,10 @@ public:
     [[nodiscard]] Result<ValueView, JsonError> at_pointer(StringRef json_pointer) const noexcept;
     [[nodiscard]] ValueView pointer(StringRef json_pointer) const noexcept;
 
+    [[nodiscard]] JsonError error_at(JsonErrorCode code, StringRef original_input) const noexcept {
+        return make_error_at(code, original_input, source_offset());
+    }
+
     [[nodiscard]] constexpr const detail::Node* raw_node() const noexcept { return m_node; }
 
 private:
@@ -245,11 +266,13 @@ public:
     };
 
     constexpr ObjectView() noexcept = default;
-    constexpr ObjectView(const detail::MemberNode* members, usize count) noexcept
-        : m_members(members), m_count(count) {}
+    constexpr ObjectView(const detail::MemberNode* members, usize count,
+                         const detail::IndexedObject* index = nullptr) noexcept
+        : m_members(members), m_index(index), m_count(count) {}
 
     [[nodiscard]] constexpr usize size() const noexcept { return m_count; }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_count == 0u; }
+    [[nodiscard]] constexpr bool is_indexed() const noexcept { return m_index != nullptr; }
 
     [[nodiscard]] constexpr MemberView at(usize index) const noexcept {
         KEEL_BOUNDS_ASSERT(index < m_count);
@@ -263,8 +286,11 @@ public:
     [[nodiscard]] constexpr Iterator begin() const noexcept { return Iterator(m_members); }
     [[nodiscard]] constexpr Iterator end() const noexcept { return Iterator(m_members + m_count); }
 
+    [[nodiscard]] constexpr const detail::IndexedObject* raw_index() const noexcept { return m_index; }
+
 private:
     const detail::MemberNode* m_members = nullptr;
+    const detail::IndexedObject* m_index = nullptr;
     usize m_count = 0u;
 };
 
@@ -277,7 +303,11 @@ constexpr Optional<ArrayView> ValueView::as_array() const noexcept {
 
 constexpr Optional<ObjectView> ValueView::as_object() const noexcept {
     if (kind() == Kind::Object) {
-        return ObjectView(m_node->payload.members, m_node->count);
+        if ((m_node->flags & detail::kNodeFlagIndexedObject) != 0u) {
+            const detail::IndexedObject* idx = m_node->payload.indexed_obj;
+            return ObjectView(idx->members, m_node->count, idx);
+        }
+        return ObjectView(m_node->payload.members, m_node->count, nullptr);
     }
     return kNullOpt;
 }
@@ -290,8 +320,8 @@ constexpr ArrayView ValueView::array_or_empty() const noexcept {
 }
 
 constexpr ObjectView ValueView::object_or_empty() const noexcept {
-    if (kind() == Kind::Object) {
-        return ObjectView(m_node->payload.members, m_node->count);
+    if (const Optional<ObjectView> ov = as_object(); ov.has_value()) {
+        return *ov;
     }
     return ObjectView{};
 }

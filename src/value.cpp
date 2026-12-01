@@ -134,39 +134,11 @@ Value::Value(Value&& other) noexcept : m_kind(other.m_kind) {
 
 Value& Value::operator=(Value&& other) noexcept {
     if (this != &other) {
+        // Stage `other` into a stack temporary BEFORE destroying `this` so self-subtree
+        // moves (`root = move(root["child"])` or `arr = move(arr[0])`) are 100% safe.
+        Value staged(keel::move(other));
         destroy();
-        m_kind = other.m_kind;
-        switch (m_kind) {
-            case Kind::Bool:
-                m_storage.b = other.m_storage.b;
-                break;
-            case Kind::Int:
-                m_storage.i = other.m_storage.i;
-                break;
-            case Kind::Uint:
-                m_storage.u = other.m_storage.u;
-                break;
-            case Kind::Double:
-                m_storage.d = other.m_storage.d;
-                break;
-            case Kind::String:
-                ::new (&m_storage.s) String(keel::move(other.m_storage.s));
-                other.m_storage.s.~String();
-                break;
-            case Kind::Array:
-                ::new (m_storage.raw_container) ValueArray(keel::move(other.arr_ref()));
-                other.arr_ref().~ValueArray();
-                break;
-            case Kind::Object:
-                ::new (m_storage.raw_container) MemberArray(keel::move(other.obj_ref()));
-                other.obj_ref().~MemberArray();
-                break;
-            case Kind::Absent:
-            case Kind::Null:
-                m_storage.u = 0u;
-                break;
-        }
-        other.m_kind = Kind::Null;
+        ::new (this) Value(keel::move(staged));
     }
     return *this;
 }
@@ -277,11 +249,12 @@ void Value::reserve(usize min_cap) {
 }
 
 void Value::push_back(Value&& elem) {
+    Value staged(keel::move(elem));
     if (m_kind == Kind::Null) {
         *this = Value::array();
     }
     KEEL_ASSERT(m_kind == Kind::Array);
-    arr_ref().push_back(keel::move(elem));
+    arr_ref().push_back(keel::move(staged));
 }
 
 Value& Value::operator[](usize index) noexcept {
@@ -309,6 +282,7 @@ Value* Value::try_at(usize index) noexcept {
 }
 
 void Value::set(StringRef key, Value&& val) {
+    Value staged(keel::move(val));
     if (m_kind == Kind::Null) {
         *this = Value::object();
     }
@@ -316,12 +290,13 @@ void Value::set(StringRef key, Value&& val) {
     MemberArray& obj = obj_ref();
     for (usize i = 0u; i < obj.size(); ++i) {
         if (obj[i].key.as_ref() == key) {
-            obj[i].value = keel::move(val);
+            obj[i].value = keel::move(staged);
             return;
         }
     }
     Allocator* alloc = obj.allocator();
-    obj.push_back(Member(String(key, alloc), keel::move(val)));
+    String owned_key(key, alloc);
+    obj.push_back(Member(keel::move(owned_key), keel::move(staged)));
 }
 
 Value& Value::operator[](StringRef key) {
@@ -336,7 +311,8 @@ Value& Value::operator[](StringRef key) {
         }
     }
     Allocator* alloc = obj.allocator();
-    obj.push_back(Member(String(key, alloc), Value::null()));
+    String owned_key(key, alloc);
+    obj.push_back(Member(keel::move(owned_key), Value::null()));
     return obj.back().value;
 }
 
@@ -432,12 +408,22 @@ bool operator==(const Value& lhs, const Value& rhs) noexcept {
             const MemberArray* lo = lhs.as_object();
             const MemberArray* ro = rhs.as_object();
             if (!lo || !ro) return lo == ro;
-            if (lo->size() != ro->size()) return false;
+            usize lhs_unique = 0u;
             for (usize i = 0u; i < lo->size(); ++i) {
-                const Value* rv = rhs.find((*lo)[i].key.as_ref());
-                if (!rv || (*lo)[i].value != *rv) return false;
+                const StringRef k = (*lo)[i].key.as_ref();
+                const Value* eff = lhs.find(k);
+                if (eff != &(*lo)[i].value) continue;
+                ++lhs_unique;
+                const Value* rv = rhs.find(k);
+                if (!rv || *eff != *rv) return false;
             }
-            return true;
+            usize rhs_unique = 0u;
+            for (usize i = 0u; i < ro->size(); ++i) {
+                if (rhs.find((*ro)[i].key.as_ref()) == &(*ro)[i].value) {
+                    ++rhs_unique;
+                }
+            }
+            return lhs_unique == rhs_unique;
         }
         case Kind::Int:
         case Kind::Uint:
@@ -483,18 +469,27 @@ bool operator==(const Value& lhs, ValueView rhs) noexcept {
             const MemberArray* lo = lhs.as_object();
             const ObjectView ro = rhs.object_or_empty();
             if (!lo) return false;
+            usize lhs_unique = 0u;
             for (usize i = 0u; i < lo->size(); ++i) {
-                const ValueView rv = ro.find((*lo)[i].key.as_ref());
-                if (!rv.exists() || (*lo)[i].value != rv) return false;
+                const StringRef k = (*lo)[i].key.as_ref();
+                const Value* eff = lhs.find(k);
+                if (eff != &(*lo)[i].value) continue;
+                ++lhs_unique;
+                const ValueView rv = ro.find(k);
+                if (!rv.exists() || *eff != rv) return false;
             }
             usize rhs_unique = 0u;
-            for (usize i = 0u; i < ro.size(); ++i) {
-                const MemberView m = ro.at(i);
-                if (ro.find(m.key).raw_node() == m.value.raw_node()) {
-                    ++rhs_unique;
+            if (const detail::IndexedObject* idx = ro.raw_index()) {
+                rhs_unique = idx->unique_count;
+            } else {
+                for (usize i = 0u; i < ro.size(); ++i) {
+                    const MemberView m = ro.at(i);
+                    if (ro.find(m.key).raw_node() == m.value.raw_node()) {
+                        ++rhs_unique;
+                    }
                 }
             }
-            return lo->size() == rhs_unique;
+            return lhs_unique == rhs_unique;
         }
         case Kind::Int:
         case Kind::Uint:

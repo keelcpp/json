@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/ref.h"
+#include "keel/string.h"
 
 namespace keel::json {
 
@@ -26,7 +27,15 @@ enum class JsonErrorCode : u16 {
     IoError
 };
 
+struct LineColumn {
+    u32 line = 1u;
+    u32 column = 1u;
+
+    [[nodiscard]] constexpr bool operator==(const LineColumn&) const noexcept = default;
+};
+
 [[nodiscard]] StringRef error_message(JsonErrorCode code) noexcept;
+[[nodiscard]] LineColumn compute_line_column(StringRef input, usize byte_offset) noexcept;
 
 struct [[nodiscard]] JsonError {
     JsonErrorCode code = JsonErrorCode::Ok;
@@ -47,7 +56,15 @@ struct [[nodiscard]] JsonError {
 
     [[nodiscard]] StringRef message() const noexcept { return error_message(code); }
 
+    // Formats a human-readable diagnostic (e.g. "line 4, column 15: invalid literal") with zero heap allocation.
+    [[nodiscard]] FixedString<128u> format() const noexcept;
+
     [[nodiscard]] constexpr bool operator==(const JsonError& other) const noexcept = default;
 };
+
+[[nodiscard]] inline JsonError make_error_at(JsonErrorCode code, StringRef input, usize byte_offset) noexcept {
+    const LineColumn lc = compute_line_column(input, byte_offset);
+    return JsonError(code, byte_offset, lc.line, lc.column, 0);
+}
 
 } // namespace keel::json

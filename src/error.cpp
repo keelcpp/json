@@ -1,5 +1,7 @@
 #include "keel/json/error.h"
 
+#include "keel/format.h"
+
 namespace keel::json {
 
 StringRef error_message(JsonErrorCode code) noexcept {
@@ -44,6 +46,44 @@ StringRef error_message(JsonErrorCode code) noexcept {
             return "file I/O error";
     }
     return "unknown JSON error";
+}
+
+LineColumn compute_line_column(StringRef input, usize byte_offset) noexcept {
+    const usize limit = min(byte_offset, input.size());
+    u32 line = 1u;
+    usize line_start = 0u;
+    usize i = 0u;
+    while (i < limit) {
+        const char c = input[i];
+        if (c == '\r') {
+            ++line;
+            if (i + 1u < limit && input[i + 1u] == '\n') {
+                i += 2u;
+            } else {
+                ++i;
+            }
+            line_start = i;
+        } else if (c == '\n') {
+            ++line;
+            ++i;
+            line_start = i;
+        } else {
+            ++i;
+        }
+    }
+    const usize col_bytes = limit - line_start + 1u;
+    const u32 col = col_bytes > as<usize>(Limits<u32>::kMax) ? Limits<u32>::kMax : as<u32>(col_bytes);
+    return LineColumn{line, col};
+}
+
+FixedString<128u> JsonError::format() const noexcept {
+    if (is_ok()) {
+        return format_fixed<128u>("ok");
+    }
+    if (code == JsonErrorCode::IoError) {
+        return format_fixed<128u>("{}: os_error={}", message(), os_error);
+    }
+    return format_fixed<128u>("line {}, column {}: {}", line, column, message());
 }
 
 } // namespace keel::json

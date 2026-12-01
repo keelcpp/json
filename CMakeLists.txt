@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_json VERSION 1.0.0 LANGUAGES CXX)
+project(keel_json VERSION 1.1.0 LANGUAGES CXX)
 
 option(KEEL_JSON_NO_EXCEPTIONS_RTTI "Compile keel_json without C++ exceptions and RTTI" OFF)
 option(KEEL_JSON_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel_json" ${PROJECT_IS_TOP_LEVEL})

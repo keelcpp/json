@@ -53,6 +53,7 @@ struct WriteOptions {
     bool escape_solidus = false;
     bool escape_non_ascii = false;
     bool trailing_newline = false;
+    bool preserve_float_type = true; // Appends ".0" to whole-number Double values so Kind::Double round-trips strictly
     i32 float_precision = -1;
 
     [[nodiscard]] static constexpr WriteOptions compact() noexcept { return WriteOptions{}; }

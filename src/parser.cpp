@@ -1,8 +1,9 @@
 #include "keel/json/document.h"
 
-#include "keel/array.h"
 #include "keel/fs.h"
+#include "keel/hash.h"
 #include "keel/number.h"
+#include "keel/small_array.h"
 #include "keel/string.h"
 #include "keel/utf8.h"
 
@@ -10,37 +11,14 @@ namespace keel::json {
 
 namespace {
 
-struct LineCol {
-    u32 line = 1u;
-    u32 column = 1u;
-};
+inline constexpr usize kObjectIndexThreshold = 16u;
 
-[[nodiscard]] LineCol compute_line_col(StringRef src, usize offset) noexcept {
-    const usize limit = min(offset, src.size());
-    u32 line = 1u;
-    usize line_start = 0u;
-    usize i = 0u;
-    while (i < limit) {
-        const char c = src[i];
-        if (c == '\r') {
-            ++line;
-            if (i + 1u < limit && src[i + 1u] == '\n') {
-                i += 2u;
-            } else {
-                ++i;
-            }
-            line_start = i;
-        } else if (c == '\n') {
-            ++line;
-            ++i;
-            line_start = i;
-        } else {
-            ++i;
-        }
-    }
-    const usize col_bytes = limit - line_start + 1u;
-    const u32 col = col_bytes > as<usize>(Limits<u32>::kMax) ? Limits<u32>::kMax : as<u32>(col_bytes);
-    return LineCol{line, col};
+[[nodiscard]] constexpr u32 clamp_offset_u32(usize off) noexcept {
+    return off > as<usize>(Limits<u32>::kMax) ? Limits<u32>::kMax : as<u32>(off);
+}
+
+[[nodiscard]] constexpr u64 hash_json_key(StringRef key) noexcept {
+    return hash_u64(fnv1a64_chars(key.data(), key.size()));
 }
 
 [[nodiscard]] constexpr i32 hex_digit_value(char c) noexcept {
@@ -52,6 +30,44 @@ struct LineCol {
 
 [[nodiscard]] constexpr bool is_json_ws(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+const detail::IndexedObject* build_object_index(Arena& arena, ArrayRef<detail::MemberNode> members) {
+    usize bucket_count = 32u;
+    while (bucket_count < members.size() * 2u) {
+        bucket_count <<= 1u;
+    }
+    const usize mask = bucket_count - 1u;
+    MutArrayRef<u32> buckets = arena.alloc_slice<u32>(bucket_count);
+    for (usize i = 0u; i < bucket_count; ++i) {
+        buckets[i] = detail::kEmptyHashBucket;
+    }
+
+    usize unique_count = 0u;
+    for (usize i = 0u; i < members.size(); ++i) {
+        const StringRef k = members[i].key;
+        usize slot = as<usize>(hash_json_key(k)) & mask;
+        for (;;) {
+            const u32 existing = buckets[slot];
+            if (existing == detail::kEmptyHashBucket) {
+                buckets[slot] = as<u32>(i);
+                ++unique_count;
+                break;
+            }
+            if (members[existing].key == k) {
+                buckets[slot] = as<u32>(i); // last-wins overwrite
+                break;
+            }
+            slot = (slot + 1u) & mask;
+        }
+    }
+
+    detail::IndexedObject* idx = arena.create<detail::IndexedObject>();
+    idx->members = members.data();
+    idx->buckets = buckets.data();
+    idx->bucket_mask = mask;
+    idx->unique_count = unique_count;
+    return idx;
 }
 
 class Parser {
@@ -97,8 +113,7 @@ public:
 
 private:
     [[nodiscard]] JsonError fail(JsonErrorCode code, usize err_offset) noexcept {
-        const LineCol lc = compute_line_col(m_src, err_offset);
-        m_err = JsonError(code, err_offset, lc.line, lc.column, 0);
+        m_err = make_error_at(code, m_src, err_offset);
         return m_err;
     }
 
@@ -126,14 +141,12 @@ private:
                 const char next = data[m_pos + 1u];
                 if (next == '/') {
                     m_pos += 2u;
+                    const usize line_start = m_pos;
                     while (m_pos < n && data[m_pos] != '\n' && data[m_pos] != '\r') {
-                        const usize line_start = m_pos;
-                        while (m_pos < n && data[m_pos] != '\n' && data[m_pos] != '\r') {
-                            ++m_pos;
-                        }
-                        if (m_opts.validate_utf8 && !utf8_validate(m_src.substr(line_start, m_pos - line_start))) {
-                            return set_fail(JsonErrorCode::InvalidUtf8, line_start);
-                        }
+                        ++m_pos;
+                    }
+                    if (m_opts.validate_utf8 && !utf8_validate(m_src.substr(line_start, m_pos - line_start))) {
+                        return set_fail(JsonErrorCode::InvalidUtf8, line_start);
                     }
                     continue;
                 }
@@ -169,6 +182,11 @@ private:
         if (m_pos >= m_src.size()) {
             return set_fail(JsonErrorCode::UnexpectedEof, m_pos);
         }
+        const usize token_offset = m_pos;
+        out.flags = 0u;
+        out.reserved = 0u;
+        out.offset = clamp_offset_u32(token_offset);
+
         const char c = m_src[m_pos];
         switch (c) {
             case 'n':
@@ -325,7 +343,7 @@ private:
             return set_fail(JsonErrorCode::UnexpectedEof, quote_open);
         }
 
-        // Slow path: string contains escape sequences
+        // Slow path: string contains escape sequences (stack-first SmallString<256>)
         m_str_buf.clear();
         if (scan > m_pos) {
             const StringRef prefix(data + m_pos, scan - m_pos);
@@ -367,7 +385,6 @@ private:
                 continue;
             }
 
-            // Escape sequence starting at m_pos ('\\')
             const usize esc_pos = m_pos;
             ++m_pos;
             if (m_pos >= n) {
@@ -682,7 +699,13 @@ private:
 
         out.kind = Kind::Object;
         out.count = count;
-        out.payload.members = copied.data();
+        if (count >= kObjectIndexThreshold && count < as<usize>(detail::kEmptyHashBucket)) {
+            out.flags = detail::kNodeFlagIndexedObject;
+            out.payload.indexed_obj = build_object_index(m_arena, copied);
+        } else {
+            out.flags = 0u;
+            out.payload.members = copied.data();
+        }
         return true;
     }
 
@@ -692,9 +715,9 @@ private:
     usize m_pos = 0u;
     u32 m_depth = 0u;
     JsonError m_err{};
-    String m_str_buf;
-    Array<detail::Node> m_elem_stack;
-    Array<detail::MemberNode> m_member_stack;
+    SmallString<256u> m_str_buf;
+    SmallArray<detail::Node, 64u> m_elem_stack;
+    SmallArray<detail::MemberNode, 64u> m_member_stack;
 };
 
 [[nodiscard]] bool numbers_equal_view(const detail::Node& a, const detail::Node& b) noexcept {
@@ -713,9 +736,38 @@ private:
     return da == db;
 }
 
+[[nodiscard]] usize effective_unique_count(const ObjectView& obj) noexcept {
+    if (const detail::IndexedObject* idx = obj.raw_index()) {
+        return idx->unique_count;
+    }
+    usize count = 0u;
+    for (usize i = 0u; i < obj.size(); ++i) {
+        const MemberView m = obj.at(i);
+        if (obj.find(m.key).raw_node() == m.value.raw_node()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 } // namespace
 
 ValueView ObjectView::find(StringRef key) const noexcept {
+    if (m_index != nullptr) {
+        const usize mask = m_index->bucket_mask;
+        usize slot = as<usize>(hash_json_key(key)) & mask;
+        for (;;) {
+            const u32 idx = m_index->buckets[slot];
+            if (idx == detail::kEmptyHashBucket) {
+                return ValueView{};
+            }
+            const detail::MemberNode& m = m_members[idx];
+            if (m.key == key) {
+                return ValueView(&m.value);
+            }
+            slot = (slot + 1u) & mask;
+        }
+    }
     for (usize i = m_count; i > 0u; --i) {
         const detail::MemberNode& m = m_members[i - 1u];
         if (m.key == key) {
@@ -726,8 +778,8 @@ ValueView ObjectView::find(StringRef key) const noexcept {
 }
 
 ValueView ValueView::operator[](StringRef key) const noexcept {
-    if (kind() == Kind::Object) {
-        return ObjectView(m_node->payload.members, m_node->count).find(key);
+    if (const Optional<ObjectView> ov = as_object(); ov.has_value()) {
+        return ov->find(key);
     }
     return ValueView{};
 }
@@ -783,7 +835,6 @@ Result<ValueView, JsonError> ValueView::at_pointer(StringRef json_pointer) const
             if (tok.empty() || tok == "-") {
                 cur = ValueView{};
             } else if (tok.size() > 1u && tok[0] == '0') {
-                // RFC 6901 §4 forbids leading zeros in array indices (e.g. "01")
                 return JsonError(JsonErrorCode::InvalidPointer, pos, 1u, as<u32>(pos + 1u), 0);
             } else {
                 bool all_digits = true;
@@ -851,24 +902,18 @@ bool operator==(ValueView lhs, ValueView rhs) noexcept {
         case Kind::Object: {
             const ObjectView lo = lhs.object_or_empty();
             const ObjectView ro = rhs.object_or_empty();
-            // Compare unique effective keys (last-wins semantics)
-            usize lhs_unique = 0u;
+            const usize lhs_unique = effective_unique_count(lo);
+            const usize rhs_unique = effective_unique_count(ro);
+            if (lhs_unique != rhs_unique) return false;
+
             for (usize i = 0u; i < lo.size(); ++i) {
                 const MemberView m = lo.at(i);
                 const ValueView effective = lo.find(m.key);
                 if (effective.raw_node() != m.value.raw_node()) continue;
-                ++lhs_unique;
                 const ValueView rv = ro.find(m.key);
                 if (!rv.exists() || effective != rv) return false;
             }
-            usize rhs_unique = 0u;
-            for (usize i = 0u; i < ro.size(); ++i) {
-                const MemberView m = ro.at(i);
-                if (ro.find(m.key).raw_node() == m.value.raw_node()) {
-                    ++rhs_unique;
-                }
-            }
-            return lhs_unique == rhs_unique;
+            return true;
         }
         case Kind::Int:
         case Kind::Uint:
@@ -879,7 +924,6 @@ bool operator==(ValueView lhs, ValueView rhs) noexcept {
 }
 
 Result<Document, JsonError> parse(StringRef input, ParseOptions options, Allocator* upstream) {
-    // Size arena virtual reservation proportionally to input (min 64 KiB, clamped to default reserve)
     const usize min_reserve = 64u * 1024u;
     const usize scaled = input.size() < (Limits<usize>::kMax / 8u) ? (input.size() * 8u) : Arena::kDefaultReserveSize;
     const usize reserve_bytes = clamp(scaled, min_reserve, Arena::kDefaultReserveSize);

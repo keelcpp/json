@@ -342,6 +342,98 @@ void test_mutable_value_writer_and_files() {
     }
 }
 
+void test_self_move_indexed_objects_offsets_and_float_types() {
+    // 1. Self-subtree move-assignment & self-aliasing safety in mutable Value
+    {
+        Value root = Value::object();
+        root["nested"]["answer"] = 42;
+        root["nested"]["text"] = "survived self-subtree move";
+        root["other"] = "discarded";
+
+        root = keel::move(root["nested"]);
+        TEST_CHECK(root.is_object());
+        TEST_CHECK(root["answer"].i32_or() == 42);
+        TEST_CHECK(root["text"].str_or() == "survived self-subtree move");
+
+        Value arr = Value::array();
+        arr.push_back("first_element_payload_long_enough_to_allocate");
+        arr.push_back(99);
+        arr.push_back(keel::move(arr[0u]));
+        TEST_CHECK(arr.size() == 3u);
+        TEST_CHECK(arr[2u].str_or() == "first_element_payload_long_enough_to_allocate");
+
+        arr = keel::move(arr[2u]);
+        TEST_CHECK(arr.is_string() && arr.str_or() == "first_element_payload_long_enough_to_allocate");
+    }
+
+    // 2. Large object (>= 16 keys) O(1) Arena hash index + duplicate-key last-wins + O(N) reversed equality
+    {
+        String json_fwd;
+        String json_rev;
+        {
+            Writer wf(json_fwd);
+            wf.begin_object();
+            for (i32 i = 0; i < 2000; ++i) {
+                const FixedString<32u> k = format_fixed<32u>("key_{}", i);
+                wf.field(k.as_ref(), i * 3);
+            }
+            // Duplicate override on an existing indexed key
+            wf.field("key_42", 999999);
+            wf.end_object();
+            wf.finish();
+
+            Writer wr(json_rev);
+            wr.begin_object();
+            for (i32 i = 1999; i >= 0; --i) {
+                const FixedString<32u> k = format_fixed<32u>("key_{}", i);
+                wr.field(k.as_ref(), (i == 42) ? 999999 : (i * 3));
+            }
+            wr.end_object();
+            wr.finish();
+        }
+
+        auto doc_fwd = parse(json_fwd.as_ref());
+        auto doc_rev = parse(json_rev.as_ref());
+        TEST_CHECK(doc_fwd.is_ok() && doc_rev.is_ok());
+
+        const ObjectView obj_fwd = doc_fwd->root().object_or_empty();
+        TEST_CHECK(obj_fwd.is_indexed());
+        TEST_CHECK(obj_fwd["key_0"].i32_or(-1) == 0);
+        TEST_CHECK(obj_fwd["key_42"].i32_or(-1) == 999999);
+        TEST_CHECK(obj_fwd["key_1999"].i32_or(-1) == 1999 * 3);
+        TEST_CHECK(!obj_fwd["key_missing"].exists());
+        TEST_CHECK(doc_fwd->root() == doc_rev->root());
+    }
+
+    // 3. Exact source_offset(), ValueView::error_at(), and zero-heap JsonError::format()
+    {
+        const StringRef src = "{\n  \"ok\": 123,\n  \"nested\": {\n    \"badEnum\": \"Sharpp\"\n  }\n}";
+        auto doc = parse(src);
+        TEST_CHECK(doc.is_ok());
+        const ValueView bad_val = doc->root()["nested"]["badEnum"];
+        TEST_CHECK(bad_val.exists());
+        const JsonError schema_err = bad_val.error_at(JsonErrorCode::InvalidLiteral, src);
+        TEST_CHECK(schema_err.line == 4u);
+        TEST_CHECK(schema_err.column == 16u);
+        const FixedString<128u> formatted_diag = schema_err.format();
+        TEST_CHECK(formatted_diag.as_ref() == "line 4, column 16: invalid literal");
+    }
+
+    // 4. Strict Kind::Double(14.0) vs Kind::Int(14) type preservation across Writer -> Parser round-trip
+    {
+        Value typed = Value::object();
+        typed["intVal"] = 14;
+        typed["fltVal"] = 14.0;
+        const String dumped = to_string(typed);
+        TEST_CHECK(dumped.contains("\"intVal\":14"));
+        TEST_CHECK(dumped.contains("\"fltVal\":14.0"));
+        auto reparsed = parse(dumped.as_ref());
+        TEST_CHECK(reparsed.is_ok());
+        TEST_CHECK(reparsed->root()["intVal"].is_int());
+        TEST_CHECK(reparsed->root()["fltVal"].is_double());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -350,6 +442,7 @@ int main() {
     test_views_chaining_and_pointer();
     test_jsonc_bom_errors_and_depth();
     test_mutable_value_writer_and_files();
+    test_self_move_indexed_objects_offsets_and_float_types();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} keel::json test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);
