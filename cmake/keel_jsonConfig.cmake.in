@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(keel)
+
+include("${CMAKE_CURRENT_LIST_DIR}/keel_jsonTargets.cmake")
+if(TARGET keel::keel_json AND NOT TARGET keel::json)
+    add_library(keel::json ALIAS keel::keel_json)
+endif()
+check_required_components(keel_json)
