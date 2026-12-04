@@ -2,6 +2,14 @@
 
 Fast, strict RFC 8259 + JSONC C++20 JSON parser, immutable arena-backed DOM (`Document` / `ValueView`), mutable DOM (`Value`), RFC 6901 JSON Pointer, and streaming `Writer` built exclusively on [`keel`](https://github.com/keelcpp/keel).
 
+## SAST Tools
+
+[![PVS-Studio](https://img.shields.io/badge/PVS--Studio-SAST%20Verified-01a8e5?style=for-the-badge)](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source)
+
+[PVS-Studio](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source) - static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
+
+## Features
+
 - **Zero STL** in headers and implementation (`keel::*` types, containers, UTF-8, numbers, and filesystem I/O only).
 - **Zero exceptions / RTTI required** (`Result<Document, JsonError>` with 1-based `line`, `column`, and byte `offset`; tested under `-fno-exceptions -fno-rtti`).
 - **Dual-mode architecture**:
