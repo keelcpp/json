@@ -338,7 +338,7 @@ void test_mutable_value_writer_and_files() {
         if (file_doc.is_ok()) {
             TEST_CHECK(file_doc->root() == root);
         }
-        (void)fs_remove_all(tmp_dir->as_ref());
+        keel::discard(fs_remove_all(tmp_dir->as_ref()));
     }
 }
 

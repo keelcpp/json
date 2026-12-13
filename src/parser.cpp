@@ -118,7 +118,7 @@ private:
     }
 
     [[nodiscard]] bool set_fail(JsonErrorCode code, usize err_offset) noexcept {
-        (void)fail(code, err_offset);
+        keel::discard(fail(code, err_offset));
         return false;
     }
 
