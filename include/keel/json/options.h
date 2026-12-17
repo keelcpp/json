@@ -27,23 +27,23 @@ struct ParseOptions {
     u32 max_depth = kDefaultMaxDepth;
 
     [[nodiscard]] static constexpr ParseOptions strict() noexcept {
-        ParseOptions opts{};
-        opts.allow_comments = false;
-        opts.allow_trailing_commas = false;
-        opts.allow_utf8_bom = false;
-        opts.validate_utf8 = true;
-        opts.allow_nan_inf = false;
-        return opts;
+        return ParseOptions{
+            .allow_comments = false,
+            .allow_trailing_commas = false,
+            .allow_utf8_bom = false,
+            .validate_utf8 = true,
+            .allow_nan_inf = false,
+        };
     }
 
     [[nodiscard]] static constexpr ParseOptions jsonc() noexcept {
-        ParseOptions opts{};
-        opts.allow_comments = true;
-        opts.allow_trailing_commas = true;
-        opts.allow_utf8_bom = true;
-        opts.validate_utf8 = true;
-        opts.allow_nan_inf = false;
-        return opts;
+        return ParseOptions{
+            .allow_comments = true,
+            .allow_trailing_commas = true,
+            .allow_utf8_bom = true,
+            .validate_utf8 = true,
+            .allow_nan_inf = false,
+        };
     }
 };
 
